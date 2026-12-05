@@ -1,0 +1,4 @@
+*.state.pkl
+*.tmp
+tinyshakespeare.txt
+__pycache__/
