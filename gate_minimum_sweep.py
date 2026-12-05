@@ -24,18 +24,27 @@ Defaults give 17 gates x 5 seeds = 85 models trained side by side.  On one CPU c
 0.08 s per model per step, so on CPU cut the sweep down or use --group N to train N models at a time.
 Results are appended to the output file at every checkpoint, so a stopped run still leaves usable data.
 
+STOPS AND RESTARTS: the full training state (weights, optimizer state, batch-sampler state, step) is saved to
+<out>.state.pkl every --save-every steps and at every checkpoint.  If the machine goes down, rerun the SAME command
+and it continues from the last save; result rows written after that save are removed first, so nothing is duplicated.
+At most --save-every steps are lost.  The resume file is roughly 5 MB per model at the default size (about 400 MB for
+85 models).  On a GPU the resumed run will not be bit-identical to an uninterrupted one, which does not matter here.
+
 STATUS: the model, training step and per-layer measurements are carried over from the script that produced the
 earlier results.  The beta and blend gates, full held-out loss, learning-rate schedule option, grouping, command-line
-options and the end-of-run summary are new and were NOT run before this file was handed over.
+options, resuming and the end-of-run summary are new and were NOT run before this file was handed over.
 """
-import argparse, json, math, os, sys, time, urllib.request
+import argparse, json, math, os, pickle, sys, time, urllib.request
 import numpy as np
 import jax, jax.numpy as jnp
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--data", default="tinyshakespeare.txt", help="text file; downloaded if missing")
 ap.add_argument("--out", default="gate_sweep_results.jsonl")
-ap.add_argument("--overwrite", action="store_true")
+ap.add_argument("--overwrite", action="store_true", help="start over even if --out exists")
+ap.add_argument("--state", default=None, help="where the resume file is kept (default: <out>.state.pkl). Put it on disk that survives the machine going down.")
+ap.add_argument("--save-every", type=int, default=200, help="save the resume file every N training steps (and at every checkpoint)")
+ap.add_argument("--fresh", action="store_true", help="ignore and delete an existing resume file (needs --overwrite if --out exists)")
 ap.add_argument("--families", default="depth,stretch,blend", help="any of depth,stretch,beta,blend")
 ap.add_argument("--depths", default="0.5,0.7,1.4,2,4", help="depth multipliers (1 is always run once as 'standard')")
 ap.add_argument("--no-zero", action="store_true", help="skip the gate whose closed cells output nothing")
@@ -65,8 +74,14 @@ assert D % HEADS == 0, "width must be divisible by heads"
 KINDS = {"depth": 0, "stretch": 1, "beta": 2, "blend": 3}
 SILU_MIN_AT = -1.2784645
 
-if os.path.exists(args.out) and not args.overwrite:
-    sys.exit(f"{args.out} already exists. Pick another --out or pass --overwrite.")
+STATE = args.state or args.out + ".state.pkl"
+if args.fresh:
+    if os.path.exists(args.out) and not args.overwrite:
+        sys.exit(f"--fresh would discard {args.out}. Add --overwrite to confirm, or pick another --out.")
+    if os.path.exists(STATE): os.remove(STATE)
+RESUME = os.path.exists(STATE)
+if not RESUME and os.path.exists(args.out) and not args.overwrite:
+    sys.exit(f"{args.out} already exists and there is no resume file ({STATE}). Pick another --out or pass --overwrite.")
 if not os.path.exists(args.data):
     url = "https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt"
     print(f"downloading {url} -> {args.data}", flush=True)
@@ -246,26 +261,71 @@ def record(step, params, C, KIND, models, train_avg, P_START, fout, t0):
           + (f"   WARNING: {bad} model(s) have a non-finite loss" if bad else ""), flush=True)
 
 
-def run_group(models, fout, label):
+def save_state(st):
+    """Write the resume file atomically: a crash mid-write leaves the previous file intact."""
+    tmp = STATE + ".tmp"
+    with open(tmp, "wb") as f:
+        pickle.dump(st, f, protocol=4); f.flush(); os.fsync(f.fileno())
+    os.replace(tmp, STATE)
+
+
+def filter_results(models, keep_upto):
+    """Drop rows for these models written after the last saved state (and any half-written line), so resuming never duplicates rows."""
+    if not os.path.exists(args.out): return
+    keys = {(m["name"], m["seed"]) for m in models}; kept = []; dropped = 0
+    with open(args.out) as f:
+        for line in f:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                dropped += 1; continue
+            if (r.get("name"), r.get("seed")) in keys and r.get("step", -1) > keep_upto:
+                dropped += 1; continue
+            kept.append(line if line.endswith("\n") else line + "\n")
+    if dropped:
+        tmp = args.out + ".tmp"
+        with open(tmp, "w") as f: f.writelines(kept)
+        os.replace(tmp, args.out)
+        print(f"removed {dropped} result row(s) written after the last saved state", flush=True)
+
+
+def run_group(models, gi, n_groups, rs=None):
     M = len(models); f32 = lambda key: jnp.array([float(m[key]) for m in models], jnp.float32)
     C, KIND = f32("c"), f32("kind"); LR = jnp.full((M,), args.lr, jnp.float32); WD = jnp.full((M,), args.wd, jnp.float32)
-    params = tree_map(lambda *xs: jnp.stack(xs), *[init(m["seed"]) for m in models])
-    mom = tree_map(jnp.zeros_like, params); vel = tree_map(jnp.zeros_like, params)
     brng = {m["seed"]: np.random.default_rng(1000 + m["seed"]) for m in models}      # same seed -> same starting weights and same batches, in every group
-    P_START = {}; t0 = time.time(); acc = np.zeros(M); n_acc = 0
-    print(f"\n{label}: {M} models", flush=True)
-    record(0, params, C, KIND, models, np.full(M, np.nan), P_START, fout, t0)
-    for t in range(1, STEPS + 1):
-        cache = {}; xb = []; yb = []
-        for m in models:
-            if m["seed"] not in cache:
-                ix = brng[m["seed"]].integers(0, len(train) - T - 1, B)
-                cache[m["seed"]] = (np.stack([train[i:i + T] for i in ix]), np.stack([train[i + 1:i + T + 1] for i in ix]))
-            xb.append(cache[m["seed"]][0]); yb.append(cache[m["seed"]][1])
-        params, mom, vel, loss = vstep(params, mom, vel, C, KIND, LR, WD, jnp.array(np.stack(xb)), jnp.array(np.stack(yb)), float(t), float(lr_scale_at(t)))
-        acc += np.asarray(loss); n_acc += 1
-        if t in CHECKS:
-            record(t, params, C, KIND, models, acc / max(1, n_acc), P_START, fout, t0); acc = np.zeros(M); n_acc = 0
+    if rs is None:
+        params = tree_map(lambda *xs: jnp.stack(xs), *[init(m["seed"]) for m in models])
+        mom = tree_map(jnp.zeros_like, params); vel = tree_map(jnp.zeros_like, params)
+        P_START = {}; acc = np.zeros(M); n_acc = 0; start = 1
+    else:
+        params, mom, vel = [tree_map(jnp.asarray, rs[k]) for k in ("params", "mom", "vel")]
+        for sd, bst in rs["brng"].items(): brng[sd].bit_generator.state = bst
+        P_START = rs["P_START"]; acc = np.asarray(rs["acc"]); n_acc = rs["n_acc"]; start = rs["step"] + 1
+    filter_results(models, -1 if rs is None else rs["step"])
+    t0 = time.time()
+
+    def save(t):
+        save_state({"config": CFG_KEY, "group": gi, "step": t, "params": tree_map(np.asarray, params), "mom": tree_map(np.asarray, mom),
+                    "vel": tree_map(np.asarray, vel), "brng": {sd: g.bit_generator.state for sd, g in brng.items()},
+                    "P_START": P_START, "acc": acc, "n_acc": n_acc})
+
+    print(f"\ngroup {gi + 1} of {n_groups}: {M} models" + ("" if rs is None else f", resuming after step {rs['step']}"), flush=True)
+    with open(args.out, "a") as fout:
+        if rs is None:
+            record(0, params, C, KIND, models, np.full(M, np.nan), P_START, fout, t0); save(0)
+        for t in range(start, STEPS + 1):
+            cache = {}; xb = []; yb = []
+            for m in models:
+                if m["seed"] not in cache:
+                    ix = brng[m["seed"]].integers(0, len(train) - T - 1, B)
+                    cache[m["seed"]] = (np.stack([train[i:i + T] for i in ix]), np.stack([train[i + 1:i + T + 1] for i in ix]))
+                xb.append(cache[m["seed"]][0]); yb.append(cache[m["seed"]][1])
+            params, mom, vel, loss = vstep(params, mom, vel, C, KIND, LR, WD, jnp.array(np.stack(xb)), jnp.array(np.stack(yb)), float(t), float(lr_scale_at(t)))
+            acc += np.asarray(loss); n_acc += 1
+            if t in CHECKS:
+                record(t, params, C, KIND, models, acc / max(1, n_acc), P_START, fout, t0); acc = np.zeros(M); n_acc = 0
+            if t in CHECKS or t % args.save_every == 0:
+                save(t)
 
 
 def summarize(path):
@@ -306,12 +366,26 @@ for s in seeds:
 print(f"{len(variants)} gates x {len(seeds)} seeds = {len(models)} models, {STEPS} steps, {len(CHECKS)} checkpoints, held-out split: {NCH * CH} sequences of {T} characters")
 for name, fam, kind, c in variants:
     mv, mat = gate_minimum(c, kind); print(f"  {name:>14}  minimum {mv:8.4f}" + ("" if mat is None else f" at x = {mat:7.3f}"))
-json.dump({**vars(args), "vocab": V, "hidden": H, "checkpoints": CHECKS, "variants": [v[0] for v in variants]}, open(args.out + ".config.json", "w"), indent=1)
-
 G = args.group if args.group > 0 else len(models)
-with open(args.out, "w") as fout:
-    for gi in range(0, len(models), G):
-        run_group(models[gi:gi + G], fout, f"group {gi // G + 1} of {math.ceil(len(models) / G)}")
+groups = [models[i:i + G] for i in range(0, len(models), G)]
+CFG_KEY = {k: v for k, v in vars(args).items() if k not in ("out", "overwrite", "state", "save_every", "fresh")}   # settings that change the results
+start_group, rs = 0, None
+if RESUME:
+    with open(STATE, "rb") as f: rs = pickle.load(f)
+    diff = sorted(k for k in set(CFG_KEY) | set(rs["config"]) if CFG_KEY.get(k) != rs["config"].get(k))
+    if diff:
+        sys.exit("The resume file was made with different settings: " + ", ".join(f"{k} (saved {rs['config'].get(k)!r}, now {CFG_KEY.get(k)!r})" for k in diff)
+                 + ".\nRerun with the original settings, or pass --fresh --overwrite to start over.")
+    start_group = rs["group"]
+    if rs["step"] >= STEPS: start_group += 1; rs = None
+    print(f"resuming from {STATE}: group {start_group + 1} of {len(groups)}" + ("" if rs is None else f", after step {rs['step']}"), flush=True)
+else:
+    open(args.out, "w").close()
+    json.dump({**vars(args), "vocab": V, "hidden": H, "checkpoints": CHECKS, "variants": [v[0] for v in variants]}, open(args.out + ".config.json", "w"), indent=1)
+
+for gi in range(start_group, len(groups)):
+    run_group(groups[gi], gi, len(groups), rs if gi == start_group else None)
+print(f"\nall groups finished. The resume file {STATE} can be deleted.")
 try:
     summarize(args.out)
 except Exception as e:
