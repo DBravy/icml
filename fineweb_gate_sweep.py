@@ -29,6 +29,7 @@ import os
 from pathlib import Path
 import pickle
 import signal
+import sqlite3
 import sys
 import tempfile
 import time
@@ -90,6 +91,33 @@ def document_identity(text, seed):
     return key, split
 
 
+def peak_ram_mb():
+    """Process high-water RSS, not GPU memory; unavailable on some platforms."""
+    try:
+        import resource
+        value = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        return value / (1024 * 1024 if sys.platform == "darwin" else 1024)
+    except (ImportError, AttributeError):
+        return None
+
+
+def stream_parquet(dataset, **kwargs):
+    """Read small text-only batches without Arrow's large pre-buffered reads."""
+    import pyarrow as pa
+    import pyarrow.dataset as pads
+    from datasets import load_dataset
+    from datasets.packaged_modules.parquet.parquet import ParquetConfig
+    if not hasattr(ParquetConfig, "fragment_scan_options"):
+        raise RuntimeError('Low-memory preparation requires datasets>=4.2. Run: python -m pip install -U "datasets>=4.2" pyarrow')
+    pa.set_cpu_count(1)
+    pa.set_io_thread_count(1)
+    return load_dataset(dataset, split="train", streaming=True, columns=["text"],
+                        batch_size=128,
+                        fragment_scan_options=pads.ParquetFragmentScanOptions(
+                            pre_buffer=False, use_buffered_stream=True, buffer_size=65536),
+                        **kwargs)
+
+
 def prepare(args):
     import tiktoken
     dest = Path(args.data_dir)
@@ -98,6 +126,8 @@ def prepare(args):
     targets = {"train": args.corpus_tokens, "val": args.val_tokens, "test": args.test_tokens}
     if min(targets.values()) < 2:
         raise ValueError("Every requested data split needs at least two tokens.")
+    if args.shuffle_buffer < 0:
+        raise ValueError("--shuffle-buffer cannot be negative; use 0 to disable it.")
     enc = tiktoken.get_encoding("gpt2")
     if args.source_jsonl:
         source = Path(args.source_jsonl)
@@ -110,33 +140,42 @@ def prepare(args):
                         yield json.loads(line)
         rows = local_rows()
     else:
-        from datasets import load_dataset
         from huggingface_hub import HfApi
         revision = HfApi().dataset_info(args.dataset, revision=args.revision).sha
         provenance = {"dataset": args.dataset, "subset": args.subset, "revision": revision}
-        rows = load_dataset(args.dataset, name=args.subset, revision=revision,
-                            split="train", streaming=True)
+        rows = stream_parquet(args.dataset, name=args.subset, revision=revision)
         if args.shuffle_buffer > 0:
             rows = rows.shuffle(seed=args.data_seed, buffer_size=args.shuffle_buffer)
     dest.parent.mkdir(parents=True, exist_ok=True)
     temp = Path(tempfile.mkdtemp(prefix=dest.name + ".preparing-", dir=dest.parent))
     counts = {k: 0 for k in targets}
     docs = {k: 0 for k in targets}
-    seen, duplicates, scanned = set(), 0, 0
+    # Keep exact duplicate keys on disk rather than growing a Python set in RAM.
+    seen_path = temp / "seen.sqlite"
+    seen = sqlite3.connect(seen_path)
+    seen.execute("PRAGMA journal_mode=WAL")
+    seen.execute("PRAGMA synchronous=NORMAL")
+    seen.execute("PRAGMA cache_size=-4096")  # approximately 4 MiB page cache
+    seen.execute("PRAGMA mmap_size=0")
+    seen.execute("CREATE TABLE seen (key BLOB PRIMARY KEY) WITHOUT ROWID")
+    duplicates, scanned = 0, 0
     handles = {k: (temp / f"{k}.bin").open("wb") for k in targets}
     last_log = time.monotonic()
     print(f"Preparing GPT-2 tokens in {temp}; source: {provenance}", flush=True)
+    print(f"Low-memory preparation: text-only batches of 128, no Parquet pre-buffering, "
+          f"shuffle buffer={args.shuffle_buffer}, disk-backed exact deduplication.", flush=True)
     try:
         for row in rows:
             scanned += 1
+            if scanned % 4096 == 0:
+                seen.commit()
             text = row.get("text")
             if not isinstance(text, str) or not text.strip():
                 continue
             key, split = document_identity(text, args.data_seed)
-            if key in seen:
+            if seen.execute("INSERT OR IGNORE INTO seen VALUES (?)", (key,)).rowcount == 0:
                 duplicates += 1
                 continue
-            seen.add(key)
             if counts[split] >= targets[split]:
                 continue
             tokens = enc.encode_ordinary(text) + [enc.eot_token]
@@ -146,7 +185,9 @@ def prepare(args):
             counts[split] += len(tokens)
             docs[split] += 1
             if time.monotonic() - last_log > 15:
-                print(f"tokens={counts}, documents={docs}, duplicates skipped={duplicates}", flush=True)
+                memory = peak_ram_mb()
+                print(f"tokens={counts}, documents={docs}, duplicates skipped={duplicates}" +
+                      (f", peak RAM={memory:.0f} MiB" if memory is not None else ""), flush=True)
                 last_log = time.monotonic()
             if all(counts[k] >= targets[k] for k in targets):
                 break
@@ -156,6 +197,11 @@ def prepare(args):
             f.flush()
             os.fsync(f.fileno())
             f.close()
+        seen.commit()
+        seen.close()
+        seen = None
+        for suffix in ("", "-wal", "-shm"):
+            Path(str(seen_path) + suffix).unlink(missing_ok=True)
         manifest = {"format_version": VERSION, "provenance": provenance,
                     "tokenizer": "gpt2", "vocab_size": enc.n_vocab, "eot_token": enc.eot_token,
                     "dtype": "<u2", "tokens": counts, "documents": docs,
@@ -163,6 +209,7 @@ def prepare(args):
                     "split_method": "seeded SHA256 of whitespace-normalized document text; 98/1/1",
                     "deduplication": "whitespace-normalized exact; no near-deduplication",
                     "data_seed": args.data_seed, "shuffle_buffer": args.shuffle_buffer,
+                    "preparation_reader": "text-only; batch=128; pre_buffer=False; buffered_stream=True",
                     "packing": "EOT-separated documents; attention can cross EOT within a block",
                     "sha256": {k: sha_file(temp / f"{k}.bin") for k in targets}}
         atomic_json(temp / "manifest.json", manifest)
@@ -171,6 +218,8 @@ def prepare(args):
     except BaseException:
         for f in handles.values():
             f.close()
+        if seen is not None:
+            seen.close()
         print(f"Preparation incomplete; temporary files remain at {temp}. They cannot be used for training.",
               file=sys.stderr, flush=True)
         raise
@@ -794,7 +843,8 @@ def parser():
     p.add_argument("--val-tokens", type=int, default=2_000_000)
     p.add_argument("--test-tokens", type=int, default=2_000_000)
     p.add_argument("--data-seed", type=int, default=1729)
-    p.add_argument("--shuffle-buffer", type=int, default=10000)
+    p.add_argument("--shuffle-buffer", type=int, default=100,
+                   help="Documents buffered for streaming shuffle; 0 disables, default 100 to limit RAM")
     for name in ("train", "benchmark"):
         p = sub.add_parser(name)
         p.add_argument("--data-dir", default="fineweb_tokens")
