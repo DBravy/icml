@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """FineWeb-Edu gate experiment, adapted from gate_minimum_sweep(1).py.
 
-Defaults: standard SiLU, depth x1.4, stretch x2; seeds 1,2,3.
+Defaults: standard SiLU, depth x1.4, stretch x2, stretch x1.4, depth x2; seeds 1,2,3.
 Preserves the original post-sublayer RMSNorm, Q/K RMSNorm, learned positions,
 untied embeddings, initialization and AdamW decay mask. Changes the tokenizer,
 model size, context, precision, batch size, schedule and data/evaluation pipeline.
@@ -42,6 +42,8 @@ VARIANTS = {
     "standard": {"family": "standard", "kind": 0, "c": 1.0},
     "depth_x1.4": {"family": "depth", "kind": 0, "c": 1.4},
     "stretch_x2": {"family": "stretch", "kind": 1, "c": 2.0},
+    "stretch_x1.4": {"family": "stretch", "kind": 1, "c": 1.4},
+    "depth_x2": {"family": "depth", "kind": 0, "c": 2.0},
 }
 DECAYED = ("wq", "wk", "wv", "wo", "wg", "wu", "wd", "unemb")
 SILU_MIN_AT = -1.2784645427610738
@@ -848,7 +850,7 @@ def parser():
     for name in ("train", "benchmark"):
         p = sub.add_parser(name)
         p.add_argument("--data-dir", default="fineweb_tokens")
-        p.add_argument("--conditions", default="standard,depth_x1.4,stretch_x2")
+        p.add_argument("--conditions", default=",".join(VARIANTS))
         p.add_argument("--seeds", default="1,2,3")
         p.add_argument("--width", type=int, default=256)
         p.add_argument("--layers", type=int, default=6)
