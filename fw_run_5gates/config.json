@@ -1,0 +1,83 @@
+{
+  "width": 256,
+  "layers": 6,
+  "hidden_mult": 4,
+  "heads": 4,
+  "context": 512,
+  "micro_batch": 4,
+  "accum": 16,
+  "lr": 0.001,
+  "wd": 0.1,
+  "warmup_tokens": 2000000,
+  "schedule": "cosine",
+  "min_lr_ratio": 0.1,
+  "ud_scale": 0.3,
+  "gate_scale": 1.0,
+  "clip": 1.0,
+  "train_tokens": 200000000,
+  "eval_every": 500,
+  "eval_tokens": 262144,
+  "eval_batch": 4,
+  "diag_every": 2000,
+  "diag_seqs": 4,
+  "spectral_every": 0,
+  "loss_chunk": 256,
+  "precision": "bf16",
+  "attention": "cudnn",
+  "tokens_per_step": 32768,
+  "steps": 6104,
+  "actual_train_tokens": 200015872,
+  "format_version": 1,
+  "conditions": [
+    "standard",
+    "depth_x1.4",
+    "stretch_x2",
+    "stretch_x1.4",
+    "depth_x2"
+  ],
+  "seeds": [
+    1,
+    2,
+    3
+  ],
+  "vocab_size": 50257,
+  "data_manifest": {
+    "format_version": 1,
+    "provenance": {
+      "dataset": "HuggingFaceFW/fineweb-edu",
+      "subset": "sample-10BT",
+      "revision": "87f09149ef4734204d70ed1d046ddc9ca3f2b8f9"
+    },
+    "tokenizer": "gpt2",
+    "vocab_size": 50257,
+    "eot_token": 50256,
+    "dtype": "<u2",
+    "tokens": {
+      "train": 300000000,
+      "val": 2000000,
+      "test": 2000000
+    },
+    "documents": {
+      "train": 289492,
+      "val": 1972,
+      "test": 2069
+    },
+    "documents_scanned": 295826,
+    "duplicates_skipped": 370,
+    "split_method": "seeded SHA256 of whitespace-normalized document text; 98/1/1",
+    "deduplication": "whitespace-normalized exact; no near-deduplication",
+    "data_seed": 1729,
+    "shuffle_buffer": 100,
+    "preparation_reader": "text-only; batch=128; pre_buffer=False; buffered_stream=True",
+    "packing": "EOT-separated documents; attention can cross EOT within a block",
+    "sha256": {
+      "train": "0509bdcfe4f27090e7dcdf5b7eab2662c770a27d3da4d047099629f4b404146b",
+      "val": "16b96fad5c6402f1185140950706f94336d339e1818005d6afacb2dd30c2426e",
+      "test": "680bea98c495aad02c48ce232422a475b46295029872aadbdcf2730ff34b1003"
+    }
+  },
+  "data_fingerprint": "196631ca3606d08becb3778421d7ad80da3f86ec23d7ab0d6ef84b1e4ea3deae",
+  "source_sha256": "269400c7bf4c2bb1c9945e5852e6af95776c1e51a08ebc095a3bdaf5911ca303",
+  "jax_version": "0.6.2",
+  "numpy_version": "2.2.6"
+}

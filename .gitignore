@@ -2,3 +2,23 @@
 *.tmp
 tinyshakespeare.txt
 __pycache__/
+
+# Prepared data
+/fineweb_tokens/
+/fineweb_tokens.preparing-*/
+
+# Export only analysis files from the completed sweep
+!/fw_run_5gates/
+/fw_run_5gates/*
+!/fw_run_5gates/config.json
+!/fw_run_5gates/results.jsonl
+!/fw_run_5gates/summary.json
+!/fw_run_5gates/test_results.json
+
+# Earlier runs and temporary files
+/fw_run/
+/fw_extra/
+__pycache__/
+*.pyc
+/core
+/core.[0-9]*

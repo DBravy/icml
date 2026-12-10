@@ -1,0 +1,131 @@
+{
+  "metric": "final validation cross-entropy, nats/token",
+  "actual_tokens_per_run": 200015872,
+  "results": [
+    {
+      "name": "standard",
+      "completed_seeds": 3,
+      "planned_seeds": 3,
+      "val_loss_mean": 4.255261070269696,
+      "val_loss_sd": 0.02587274989271184,
+      "paired_differences": [
+        {
+          "seed": 1,
+          "delta_nats": 0.0
+        },
+        {
+          "seed": 2,
+          "delta_nats": 0.0
+        },
+        {
+          "seed": 3,
+          "delta_nats": 0.0
+        }
+      ],
+      "paired_delta_mean": 0.0,
+      "paired_delta_sd": 0.0,
+      "lower_in": 0,
+      "pairs": 3
+    },
+    {
+      "name": "depth_x1.4",
+      "completed_seeds": 3,
+      "planned_seeds": 3,
+      "val_loss_mean": 4.253849287003782,
+      "val_loss_sd": 0.02598038142743029,
+      "paired_differences": [
+        {
+          "seed": 1,
+          "delta_nats": -0.0017094989342991695
+        },
+        {
+          "seed": 2,
+          "delta_nats": -0.002071700704079582
+        },
+        {
+          "seed": 3,
+          "delta_nats": -0.0004541501593600117
+        }
+      ],
+      "paired_delta_mean": -0.001411783265912921,
+      "paired_delta_sd": 0.0008488777329996634,
+      "lower_in": 3,
+      "pairs": 3
+    },
+    {
+      "name": "stretch_x2",
+      "completed_seeds": 3,
+      "planned_seeds": 3,
+      "val_loss_mean": 4.249772647396047,
+      "val_loss_sd": 0.024862005757426628,
+      "paired_differences": [
+        {
+          "seed": 1,
+          "delta_nats": -0.004193730923193861
+        },
+        {
+          "seed": 2,
+          "delta_nats": -0.005724336694462373
+        },
+        {
+          "seed": 3,
+          "delta_nats": -0.00654720100328543
+        }
+      ],
+      "paired_delta_mean": -0.005488422873647221,
+      "paired_delta_sd": 0.001194339504751583,
+      "lower_in": 3,
+      "pairs": 3
+    },
+    {
+      "name": "stretch_x1.4",
+      "completed_seeds": 3,
+      "planned_seeds": 3,
+      "val_loss_mean": 4.252883168612961,
+      "val_loss_sd": 0.024845867426260784,
+      "paired_differences": [
+        {
+          "seed": 1,
+          "delta_nats": -0.0014027566465433239
+        },
+        {
+          "seed": 2,
+          "delta_nats": -0.0039624869976053745
+        },
+        {
+          "seed": 3,
+          "delta_nats": -0.0017684613260557924
+        }
+      ],
+      "paired_delta_mean": -0.00237790165673483,
+      "paired_delta_sd": 0.0013844197358571183,
+      "lower_in": 3,
+      "pairs": 3
+    },
+    {
+      "name": "depth_x2",
+      "completed_seeds": 3,
+      "planned_seeds": 3,
+      "val_loss_mean": 4.258022382044104,
+      "val_loss_sd": 0.026168684042404314,
+      "paired_differences": [
+        {
+          "seed": 1,
+          "delta_nats": 0.0024741844708522365
+        },
+        {
+          "seed": 2,
+          "delta_nats": 0.003166019275623988
+        },
+        {
+          "seed": 3,
+          "delta_nats": 0.0026437315767511294
+        }
+      ],
+      "paired_delta_mean": 0.002761311774409118,
+      "paired_delta_sd": 0.0003605935058127928,
+      "lower_in": 0,
+      "pairs": 3
+    }
+  ]
+}
